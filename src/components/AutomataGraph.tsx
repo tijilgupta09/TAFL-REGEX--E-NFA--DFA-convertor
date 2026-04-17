@@ -916,10 +916,11 @@ export default function AutomataGraph(props: AutomataGraphProps) {
       const isGlowing = glowingNodes.has(node.id);
       const isAppearing = highlightedStates.has(node.id);
 
+      const dataAny = node.data as any;
       if (
-        node.data.isFaded !== isFaded ||
-        node.data.isGlowing !== isGlowing ||
-        node.data.stepInfo?.isAppearing !== isAppearing
+        dataAny.isFaded !== isFaded ||
+        dataAny.isGlowing !== isGlowing ||
+        dataAny.stepInfo?.isAppearing !== isAppearing
       ) {
         return {
           ...node,
@@ -927,7 +928,7 @@ export default function AutomataGraph(props: AutomataGraphProps) {
             ...node.data,
             isFaded,
             isGlowing,
-            stepInfo: { ...node.data.stepInfo, isAppearing },
+            stepInfo: { ...(dataAny.stepInfo || {}), isAppearing },
           }
         };
       }
