@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { infixToPostfix } from '../logic/regexParser';
 import {
   regexToNFA, nfaToDFA, simulateDFA,
@@ -10,7 +10,7 @@ import {
   dfaToRegexStepwise,
 } from '../logic/automataLogic';
 import type {
-  Automaton, DFA, DFAState, SimulationResult,
+  Automaton, DFA, SimulationResult,
   NFAConstructionStep, DFAConstructionStep,
   MinDFAConstructionStep,
   ArdensStep,
@@ -142,13 +142,6 @@ export default function Home() {
   // ── Feature 1: Inter-Graph Traceability ────────────────────────────
   const [hoveredNfaStates, setHoveredNfaStates] = useState<Set<string>>(new Set());
 
-  // ── Feature 4: Pedagogical Toggles ─────────────────────────────────
-  const [hideBypassed, setHideBypassed] = useState(false);
-  const [hideDeadStates, setHideDeadStates] = useState(false);
-
-  // ── Feature 5: Teacher UX ──────────────────────────────────────────
-  const [largeTextMode, setLargeTextMode] = useState(false);
-
   // ── Regex → ε-NFA → NFA → DFA → Min-DFA → Regex pipeline ─────────
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -249,38 +242,6 @@ export default function Home() {
     return () => clearTimeout(timer);
   }, [minDfa, dfa, testString]);
 
-  // ══════════════════════════════════════════════════════════════════
-  // ═ PEDAGOGICAL TOGGLE LOGIC ═════════════════════════════════════
-  // ══════════════════════════════════════════════════════════════════
-
-  const enfaHiddenNodes = useMemo(() => {
-    if (hideBypassed) return bypassedStates;
-    return new Set<string>();
-  }, [hideBypassed, bypassedStates]);
-
-  const dfaHiddenNodes = useMemo(() => {
-    if (hideDeadStates && dfa) {
-      const hidden = new Set<string>();
-      if (dfa.states['DEAD']) hidden.add('DEAD');
-      return hidden;
-    }
-    return new Set<string>();
-  }, [hideDeadStates, dfa]);
-
-  const minDfaHiddenNodes = useMemo(() => {
-    if (hideDeadStates && minDfa) {
-      const hidden = new Set<string>();
-      // Check for any state named DEAD or that has empty nfaSet
-      Object.values(minDfa.states).forEach(s => {
-        if (s.id === 'DEAD' || ((s as DFAState).nfaSet?.length === 0)) {
-          hidden.add(s.id);
-        }
-      });
-      return hidden;
-    }
-    return new Set<string>();
-  }, [hideDeadStates, minDfa]);
-
   // ── Derived (visible automata at current step) ─────────────────────
   const visibleEnfa = enfa && enfaSteps.length > 0 ? getVisibleAutomata(enfa, enfaSteps, enfaPanelState.step) : enfa;
   const visibleDfa = dfa && dfaSteps.length > 0 ? getVisibleAutomata(dfa, dfaSteps, dfaPanelState.step) : dfa;
@@ -320,14 +281,14 @@ export default function Home() {
   }, [enfa]);
 
   return (
-    <div className={`min-h-screen bg-gradient-to-br from-pastel-cream via-pastel-lavender/40 to-pastel-cream text-pastel-charcoal ${largeTextMode ? 'large-text-mode' : ''}`}>
+    <div className={`min-h-screen bg-gradient-to-br from-pastel-cream via-pastel-lavender/40 to-pastel-cream text-pastel-charcoal`}>
       {/* ─── Header ───────────────────────────────────────────────── */}
       <header className="border-b border-pastel-blue/60 bg-white/95 backdrop-blur-xl sticky top-0 z-50 shadow-sm">
         <div className="max-w-[1600px] mx-auto px-6 py-4 flex items-center justify-between">
           <div>
             <h1 className="text-2xl font-extrabold tracking-tight">
               <span className="bg-gradient-to-r from-pastel-blue via-pastel-lavender to-pastel-green bg-clip-text text-transparent">
-                Regex → ε-NFA → NFA → DFA → Min-DFA → Regex
+                Regex → ε-NFA → DFA → Regex
               </span>
             </h1>
             <p className="text-sm text-pastel-charcoal mt-0.5 font-medium">
@@ -337,36 +298,6 @@ export default function Home() {
 
           {/* ── Header Controls ─────────────────────────────────── */}
           <div className="flex items-center gap-4 flex-wrap">
-            {/* Pedagogical Toggles */}
-            <div className="flex items-center gap-4 text-xs">
-              <label
-                className="flex items-center gap-2 cursor-pointer select-none"
-                onClick={() => setHideBypassed(!hideBypassed)}
-              >
-                <div className={`toggle-switch ${hideBypassed ? 'active' : ''}`} />
-                <span className="font-semibold text-pastel-charcoal/70 whitespace-nowrap">Hide Bypassed</span>
-              </label>
-              <label
-                className="flex items-center gap-2 cursor-pointer select-none"
-                onClick={() => setHideDeadStates(!hideDeadStates)}
-              >
-                <div className={`toggle-switch ${hideDeadStates ? 'active' : ''}`} />
-                <span className="font-semibold text-pastel-charcoal/70 whitespace-nowrap">Hide Dead States</span>
-              </label>
-            </div>
-
-            {/* Large Text Toggle */}
-            <button
-              onClick={() => setLargeTextMode(!largeTextMode)}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all border cursor-pointer ${largeTextMode
-                ? 'bg-pastel-blue text-white border-pastel-blue shadow-md'
-                : 'bg-transparent text-pastel-charcoal/60 border-pastel-blue/30 hover:bg-pastel-blue/10'
-                }`}
-              title="Toggle large text for classroom projectors"
-            >
-              Aa+
-            </button>
-
             <span className="hidden sm:inline-flex px-2 py-1 rounded bg-pastel-lavender/50 border border-pastel-blue/60 text-xs text-pastel-charcoal">
               TAFL Project
             </span>
@@ -462,18 +393,16 @@ export default function Home() {
                   steps={enfaSteps}
                   currentStep={enfaPanelState.step}
                   label="ε-NFA Construction"
-                  fadedNodes={!hideBypassed && activeNfaTable === 'nfa' ? bypassedStates : undefined}
+                  fadedNodes={activeNfaTable === 'nfa' ? bypassedStates : undefined}
                   glowingNodes={hoveredNfaStates}
-                  hiddenNodes={enfaHiddenNodes}
                   exportable
                 />
               ) : enfa ? (
                 <AutomataGraph
                   automata={enfa}
                   activePath={[]}
-                  fadedNodes={!hideBypassed && activeNfaTable === 'nfa' ? bypassedStates : undefined}
+                  fadedNodes={activeNfaTable === 'nfa' ? bypassedStates : undefined}
                   glowingNodes={hoveredNfaStates}
-                  hiddenNodes={enfaHiddenNodes}
                   exportable
                 />
               ) : (
@@ -546,7 +475,6 @@ export default function Home() {
                   currentStep={dfaPanelState.step}
                   label="DFA Construction"
                   onNodeHover={handleDfaNodeHover}
-                  hiddenNodes={dfaHiddenNodes}
                   exportable
                 />
               ) : dfa ? (
@@ -554,7 +482,6 @@ export default function Home() {
                   automata={dfa}
                   activePath={[]}
                   onNodeHover={handleDfaNodeHover}
-                  hiddenNodes={dfaHiddenNodes}
                   exportable
                 />
               ) : (
@@ -589,7 +516,7 @@ export default function Home() {
           </div>
         </div>
 
-        {/* ── Stage 3: Minimized DFA (Hopcroft's) ────────────────── */}
+        {/* ── Stage 3: Minimized DFA ────────────────── */}
         <div className="max-w-[1600px] mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
           <div className="lg:col-span-2 flex flex-col">
             <h2 className="text-xl font-bold text-pastel-teal uppercase tracking-wider mb-4">
@@ -604,7 +531,6 @@ export default function Home() {
                   label="Min-DFA Construction"
                   fallbackAutomata={dfa}
                   onNodeHover={handleDfaNodeHover}
-                  hiddenNodes={minDfaHiddenNodes}
                   exportable
                 />
               ) : minDfa ? (
@@ -612,7 +538,6 @@ export default function Home() {
                   automata={minDfa}
                   activePath={simResult.path}
                   onNodeHover={handleDfaNodeHover}
-                  hiddenNodes={minDfaHiddenNodes}
                   exportable
                 />
               ) : (
