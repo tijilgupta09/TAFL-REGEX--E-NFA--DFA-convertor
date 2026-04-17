@@ -28,6 +28,8 @@ export interface StateNodeData {
   isAccept: boolean;
   isActive: boolean;
   isFaded?: boolean;
+  isGlowing?: boolean;
+  isSimActive?: boolean;
   stepInfo?: { isAppearing: boolean };
   [key: string]: unknown;
 }
@@ -37,7 +39,7 @@ const HANDLE_CLASS = '!w-0 !h-0 !opacity-0 !border-none !min-w-0 !min-h-0 !p-0';
 const MIN_VISUAL_SIZE = 26; // Minimum visual pixel diameter on screen
 
 const StateNode = memo(({ data }: NodeProps) => {
-  const { label, isStart, isAccept, isActive, isFaded, stepInfo } = data as StateNodeData;
+  const { label, isStart, isAccept, isActive, isFaded, isGlowing, isSimActive, stepInfo } = data as StateNodeData;
   const isAppearing = stepInfo?.isAppearing ?? false;
 
   // Track zoom level to prevent nodes from getting too tiny
@@ -60,7 +62,11 @@ const StateNode = memo(({ data }: NodeProps) => {
       {/* ── Visual layer: scales up when zoomed out ──────────────── */}
       <div
         className={`absolute inset-0 flex items-center justify-center pointer-events-none transition-all duration-300 ${isFaded ? 'opacity-30 grayscale' : ''}`}
-        style={{ transform: `scale(${inverseScale})` }}
+        style={{
+          transform: `scale(${inverseScale})`,
+          ...(isGlowing ? { filter: 'drop-shadow(0 0 10px rgba(91, 191, 186, 0.6))' } : {}),
+          ...(isSimActive ? { filter: 'drop-shadow(0 0 10px rgba(232, 168, 56, 0.6))' } : {}),
+        }}
       >
         {/* Start state arrow indicator */}
         {isStart && (
@@ -105,11 +111,15 @@ const StateNode = memo(({ data }: NodeProps) => {
               border-2 transition-all duration-300
               ${isActive
                 ? 'border-pastel-blue bg-pastel-blue/20 text-pastel-blue-dark shadow-lg shadow-pastel-glow'
-                : isStart
-                  ? 'border-pastel-green bg-pastel-green/10 text-pastel-green'
-                  : 'border-pastel-lavender bg-pastel-lavender/5 text-pastel-charcoal'
+                : isGlowing
+                  ? 'state-glowing text-pastel-teal'
+                  : isSimActive
+                    ? 'state-sim-active text-pastel-amber'
+                    : isStart
+                      ? 'border-pastel-green bg-pastel-green/10 text-pastel-green'
+                      : 'border-pastel-lavender bg-pastel-lavender/5 text-pastel-charcoal'
               }
-              ${isAccept && !isActive ? 'border-pastel-pink text-pastel-pink' : ''}
+              ${isAccept && !isActive && !isGlowing && !isSimActive ? 'border-pastel-pink text-pastel-pink' : ''}
             `}
           >
             {label}

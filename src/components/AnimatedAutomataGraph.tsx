@@ -22,6 +22,14 @@ interface AnimatedAutomataGraphProps {
   label?: string;
   /** Set of node IDs to visually dim/fade */
   fadedNodes?: Set<string>;
+  /** Fallback automaton to use when the step references states not in fullAutomata (e.g. DFA during Min-DFA partition phase) */
+  fallbackAutomata?: Automaton | DFA | null;
+  /** Callback when hovering a node — for inter-graph traceability */
+  onNodeHover?: (nfaStates: Set<string>) => void;
+  /** Set of ε-NFA node IDs to apply "glow" effect */
+  glowingNodes?: Set<string>;
+  /** Whether to show the export button panel */
+  exportable?: boolean;
 }
 
 /**
@@ -32,6 +40,7 @@ interface AnimatedAutomataGraphProps {
  * 
  * Features:
  * - Filters automaton to show only visible states/edges at current step
+ * - Falls back to a secondary automaton when step states aren't in the primary
  * - Highlights states that appeared in the current step
  * - Shows operation description at the bottom
  * - Smooth transitions between steps
@@ -42,6 +51,10 @@ export default function AnimatedAutomataGraph({
   currentStep,
   label = 'Automata Visualization',
   fadedNodes,
+  fallbackAutomata,
+  onNodeHover,
+  glowingNodes,
+  exportable,
 }: AnimatedAutomataGraphProps) {
   const [displayedAutomata, setDisplayedAutomata] = useState<Automaton | DFA | null>(null);
   const [highlightedStates, setHighlightedStates] = useState<Set<string>>(new Set());
@@ -68,12 +81,21 @@ export default function AnimatedAutomataGraph({
     }
 
     const step = steps[currentStep];
-    const filtered = getVisibleAutomata(fullAutomata, steps, currentStep);
+
+    // Determine whether to use fallback automaton for this step.
+    // For MinDFAConstructionStep, if showOriginalDFA is true, use the fallback (original DFA).
+    const usesFallback = fallbackAutomata &&
+      'showOriginalDFA' in step &&
+      (step as MinDFAConstructionStep).showOriginalDFA === true;
+
+    const targetAutomata = usesFallback ? fallbackAutomata! : fullAutomata;
+    const filtered = getVisibleAutomata(targetAutomata, steps, currentStep);
+
     setDisplayedAutomata(filtered);
     setHighlightedStates(step.highlightedStates ?? new Set());
     setHighlightedEdges(step.highlightedEdges ?? []);
     setOperationDescription(step.operation);
-  }, [fullAutomata, steps, currentStep]);
+  }, [fullAutomata, fallbackAutomata, steps, currentStep]);
 
 
   return (
@@ -87,6 +109,9 @@ export default function AnimatedAutomataGraph({
             highlightedEdges={highlightedEdges}
             highlightedStates={highlightedStates}
             fadedNodes={fadedNodes}
+            onNodeHover={onNodeHover}
+            glowingNodes={glowingNodes}
+            exportable={exportable}
           />
         ) : (
           <div className="absolute inset-0 flex flex-col items-center justify-center text-pastel-charcoal/30 gap-2">

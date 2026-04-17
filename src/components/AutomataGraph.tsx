@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useCallback } from 'react';
+import React, { useEffect, useRef, useCallback, useState } from 'react';
 import {
   ReactFlow,
   useNodesState,
@@ -21,7 +21,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import ELK, { type ElkNode, type ElkExtendedEdge } from 'elkjs/lib/elk.bundled.js';
 import StateNode from './StateNode';
-import type { Automaton, DFA, AutomataState } from '../logic/automataLogic';
+import type { Automaton, DFA, DFAState, AutomataState } from '../logic/automataLogic';
 
 const NODE_WIDTH = 50;
 const NODE_HEIGHT = 50;
@@ -659,13 +659,34 @@ interface AutomataGraphProps {
   highlightedEdges?: Array<{ source: string; target: string; symbol: string }>;
   highlightedStates?: Set<string>;
   fadedNodes?: Set<string>;
+  /** Callback when hovering a node — provides the NFA state set for DFA/Min-DFA nodes */
+  onNodeHover?: (nfaStates: Set<string>) => void;
+  /** Set of ε-NFA node IDs to apply "glow" effect (from inter-graph hover) */
+  glowingNodes?: Set<string>;
+  exportable?: boolean;
 }
 
+const EMPTY_SET = new Set<string>();
+const EMPTY_ARRAY_STRING: string[] = [];
+const EMPTY_ARRAY_EDGES: Array<{ source: string; target: string; symbol: string }> = [];
+
 export default function AutomataGraph(props: AutomataGraphProps) {
-  const { automata, activePath = [], highlightedEdges = [], highlightedStates = new Set(), fadedNodes = new Set() } = props;
+  const {
+    automata,
+    activePath = EMPTY_ARRAY_STRING,
+    highlightedEdges = EMPTY_ARRAY_EDGES,
+    highlightedStates = EMPTY_SET,
+    fadedNodes = EMPTY_SET,
+    onNodeHover,
+    glowingNodes = EMPTY_SET,
+    exportable = false,
+  } = props;
   const [nodes, setNodes, onNodesChange] = useNodesState([] as Node[]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([] as Edge[]);
   const layoutVersion = useRef(0);
+  const graphRef = useRef<HTMLDivElement>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
     if (!automata || !automata.states) {
@@ -675,7 +696,10 @@ export default function AutomataGraph(props: AutomataGraphProps) {
     }
 
     const { states, startState, acceptStates } = automata;
-    const stateEntries: AutomataState[] = Object.values(states);
+    let stateEntries: AutomataState[] = Object.values(states);
+
+    // Filter out states based on visible automata
+    const visibleIds = new Set(stateEntries.map(s => s.id));
 
     const newNodes: Node[] = stateEntries.map((state: AutomataState) => ({
       id: state.id,
@@ -687,6 +711,8 @@ export default function AutomataGraph(props: AutomataGraphProps) {
         isAccept: acceptStates.includes(state.id),
         isActive: activePath.includes(state.id),
         isFaded: fadedNodes.has(state.id),
+        isGlowing: glowingNodes.has(state.id),
+        isSimActive: false,
         stepInfo: { isAppearing: highlightedStates.has(state.id) },
       },
     }));
@@ -696,6 +722,8 @@ export default function AutomataGraph(props: AutomataGraphProps) {
     for (const state of stateEntries) {
       for (const [symbol, targets] of Object.entries(state.transitions)) {
         for (const target of targets as string[]) {
+          // Skip edges to/from hidden nodes
+          if (!visibleIds.has(target)) continue;
           const key = `${state.id}→${target}`;
           if (!edgeMap.has(key)) edgeMap.set(key, new Set());
           edgeMap.get(key)!.add(symbol);
@@ -784,13 +812,13 @@ export default function AutomataGraph(props: AutomataGraphProps) {
       // Build final styled edges
       const finalEdges: Edge[] = edgeMetas.map(em => {
         let strokeColor = '#b5ddb8';
-        let strokeWidth = 2;
+        let strokeWidth = 2.5;
         if (em.isHighlighted) {
           strokeColor = '#4ade80';
-          strokeWidth = 4;
+          strokeWidth = 4.5;
         } else if (em.isActiveEdge) {
           strokeColor = '#a8d5ff';
-          strokeWidth = 3;
+          strokeWidth = 3.5;
         } else if (em.hasEpsilon) {
           strokeColor = '#d4c5f9';
         }
@@ -856,8 +884,8 @@ export default function AutomataGraph(props: AutomataGraphProps) {
             ? undefined
             : {
               type: MarkerType.ArrowClosed,
-              width: 16,
-              height: 16,
+              width: 24,
+              height: 24,
               color: strokeColor,
             },
           labelStyle: {
@@ -880,8 +908,90 @@ export default function AutomataGraph(props: AutomataGraphProps) {
     });
   }, [automata, activePath, highlightedEdges, setNodes, setEdges]);
 
+  // ── Optimized Visual States Update ────────────────────────────────────
+  // Modifies node/edge properties *without* re-triggering ELK layout engine
+  useEffect(() => {
+    setNodes(nds => nds.map(node => {
+      const isFaded = fadedNodes.has(node.id);
+      const isGlowing = glowingNodes.has(node.id);
+      const isAppearing = highlightedStates.has(node.id);
+
+      if (
+        node.data.isFaded !== isFaded ||
+        node.data.isGlowing !== isGlowing ||
+        node.data.stepInfo?.isAppearing !== isAppearing
+      ) {
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            isFaded,
+            isGlowing,
+            stepInfo: { ...node.data.stepInfo, isAppearing },
+          }
+        };
+      }
+      return node;
+    }));
+  }, [fadedNodes, glowingNodes, highlightedStates, setNodes]);
+
+  // ── Node hover handler (debounced 50ms) for inter-graph traceability ─
+  const handleNodeMouseEnter = useCallback((_: React.MouseEvent, node: Node) => {
+    if (!onNodeHover || !automata) return;
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = setTimeout(() => {
+      const stateData = automata.states[node.id];
+      if (stateData && 'nfaSet' in stateData) {
+        onNodeHover(new Set((stateData as DFAState).nfaSet));
+      }
+    }, 50);
+  }, [onNodeHover, automata]);
+
+  const handleNodeMouseLeave = useCallback(() => {
+    if (!onNodeHover) return;
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = setTimeout(() => {
+      onNodeHover(new Set());
+    }, 50);
+  }, [onNodeHover]);
+
+  // ── Export handler ──────────────────────────────────────────────────
+  const handleExport = useCallback(async (format: 'png' | 'svg') => {
+    const el = graphRef.current?.querySelector('.react-flow__viewport') as HTMLElement | null;
+    if (!el) return;
+    setIsExporting(true);
+    try {
+      if (format === 'png') {
+        const { toPng } = await import('html-to-image');
+        const dataUrl = await toPng(el, {
+          backgroundColor: '#fef9f3',
+          pixelRatio: 2,
+          fontEmbedCSS: '',
+        });
+        const link = document.createElement('a');
+        link.download = 'automata-graph.png';
+        link.href = dataUrl;
+        link.click();
+      } else {
+        const { toSvg } = await import('html-to-image');
+        const dataUrl = await toSvg(el, {
+          backgroundColor: '#fef9f3',
+          fontEmbedCSS: '',
+        });
+        const link = document.createElement('a');
+        link.download = 'automata-graph.svg';
+        link.href = dataUrl;
+        link.click();
+      }
+    } catch (err) {
+      console.error('Export failed:', err);
+    } finally {
+      setIsExporting(false);
+    }
+  }, []);
+
   return (
-    <div className="w-full h-full">
+    <div className="w-full h-full" ref={graphRef}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -889,6 +999,8 @@ export default function AutomataGraph(props: AutomataGraphProps) {
         onEdgesChange={onEdgesChange}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
+        onNodeMouseEnter={handleNodeMouseEnter}
+        onNodeMouseLeave={handleNodeMouseLeave}
         fitView
         fitViewOptions={{ padding: 0.2, minZoom: 0.02, maxZoom: 1.2 }}
         minZoom={0.02}
@@ -899,6 +1011,38 @@ export default function AutomataGraph(props: AutomataGraphProps) {
         <AutoFitView trigger={nodes.length + edges.length} />
         <Controls className="!bg-pastel-cream !border-pastel-blue/30 !shadow-lg [&>button]:!bg-pastel-lavender/40 [&>button]:!border-pastel-blue/30 [&>button]:!text-pastel-charcoal [&>button:hover]:!bg-pastel-blue/30" />
         <RecenterButton />
+        {exportable && (
+          <Panel position="top-left">
+            <div className="flex gap-1.5">
+              <button
+                onClick={() => handleExport('png')}
+                disabled={isExporting}
+                title="Export as PNG"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-pastel-blue/50 rounded-lg shadow-md text-xs font-semibold text-pastel-charcoal/90 hover:bg-pastel-blue/30 hover:border-pastel-blue/60 active:scale-95 transition-all duration-200 cursor-pointer disabled:opacity-40"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                PNG
+              </button>
+              <button
+                onClick={() => handleExport('svg')}
+                disabled={isExporting}
+                title="Export as SVG"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-pastel-blue/50 rounded-lg shadow-md text-xs font-semibold text-pastel-charcoal/90 hover:bg-pastel-blue/30 hover:border-pastel-blue/60 active:scale-95 transition-all duration-200 cursor-pointer disabled:opacity-40"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                SVG
+              </button>
+            </div>
+          </Panel>
+        )}
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#e8dff5" />
       </ReactFlow>
     </div>

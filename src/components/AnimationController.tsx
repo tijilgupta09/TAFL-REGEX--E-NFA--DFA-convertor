@@ -138,9 +138,31 @@ export default function AnimationController({
         </button>
       </div>
 
-      {/* Speed Buttons */}
+      {/* Speed Controls */}
       <div className="mb-3 space-y-2">
         <label className="text-xs font-bold text-pastel-charcoal block">Speed</label>
+        {/* Continuous Slider */}
+        <div className="flex items-center gap-3">
+          <span className="text-xs text-pastel-charcoal/50 font-mono w-4">S</span>
+          <input
+            type="range"
+            min={200}
+            max={4000}
+            step={100}
+            value={state.autoPlaySpeed / state.speedMultiplier}
+            onChange={(e) => {
+              const ms = parseInt(e.target.value, 10);
+              onChange({ ...state, autoPlaySpeed: ms, speedMultiplier: 1 });
+            }}
+            disabled={state.totalSteps === 0}
+            className="speed-slider flex-1"
+          />
+          <span className="text-xs text-pastel-charcoal/50 font-mono w-4">F</span>
+          <span className="text-xs font-mono text-pastel-charcoal/60 min-w-[4rem] text-right">
+            {Math.round(state.autoPlaySpeed / state.speedMultiplier)}ms
+          </span>
+        </div>
+        {/* Quick Presets */}
         <div className="grid grid-cols-5 gap-2">
           {SPEED_PRESETS.map((preset) => (
             <button

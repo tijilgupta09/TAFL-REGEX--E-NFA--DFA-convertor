@@ -490,6 +490,7 @@ export interface DFAConstructionStep {
   highlightedStates?: Set<string>;
   highlightedEdges?: Array<{ source: string; target: string; symbol: string }>;
   nfaEquivalence?: Record<string, string[]>; // Map DFA state to NFA states
+  activeTransition?: { state: string; symbol: string }; // Which NFA table cell is being read
 }
 
 /**
@@ -509,17 +510,28 @@ export function regexToNFAStepwise(postfix: string): NFAConstructionStep[] {
   const alphabet = new Set<string>();
   let stepIndex = 0;
 
-  // Helper function to build edge list from states
-  const buildEdgeList = (states: Map<string, AutomataState>) => {
-    const edges: Array<{ source: string; target: string; symbol: string }> = [];
+  // ── Cumulative tracking: all states and edges built so far ──
+  const cumulativeStates = new Set<string>();
+  const cumulativeEdges: Array<{ source: string; target: string; symbol: string }> = [];
+
+  // Helper: add an edge to cumulativeEdges if not already present
+  const addCumulativeEdge = (source: string, target: string, symbol: string) => {
+    const key = `${source}→${target}:${symbol}`;
+    if (!cumulativeEdges.some(e => `${e.source}→${e.target}:${e.symbol}` === key)) {
+      cumulativeEdges.push({ source, target, symbol });
+    }
+  };
+
+  // Helper: sync all states and edges from a fragment into cumulatives
+  const syncFragment = (states: Map<string, AutomataState>) => {
     for (const state of states.values()) {
+      cumulativeStates.add(state.id);
       for (const [sym, targets] of Object.entries(state.transitions)) {
         for (const t of targets) {
-          edges.push({ source: state.id, target: t, symbol: sym });
+          addCumulativeEdge(state.id, t, sym);
         }
       }
     }
-    return edges;
   };
 
   try {
@@ -549,15 +561,15 @@ export function regexToNFAStepwise(postfix: string): NFAConstructionStep[] {
             left.states.set(id, state);
           }
 
-          const allStates = new Set(left.states.keys());
-          const allEdges = buildEdgeList(left.states);
+          // Sync all states/edges from merged fragment into cumulatives
+          syncFragment(left.states);
 
           steps.push({
             stepIndex,
             operation: `${operationName}: Adding ε-transition from ${left.accept} to ${right.start}`,
             explanation: `Concatenation: connecting the accept state ${left.accept} of the left fragment to the start state ${right.start} of the right fragment via an ε-transition. This ensures the automaton processes the left pattern first, then seamlessly moves to the right pattern, forming L₁·L₂.`,
-            visibleStates: allStates,
-            visibleEdges: allEdges,
+            visibleStates: new Set(cumulativeStates),
+            visibleEdges: [...cumulativeEdges],
             highlightedStates: new Set([left.accept, right.start]),
             highlightedEdges: [{ source: left.accept, target: right.start, symbol: eps }],
           });
@@ -580,16 +592,20 @@ export function regexToNFAStepwise(postfix: string): NFAConstructionStep[] {
           combined.set(newStart.id, newStart);
           combined.set(newAccept.id, newAccept);
 
+          // Add all fragment states to cumulatives (new start/accept included)
+          cumulativeStates.add(newStart.id);
+          cumulativeStates.add(newAccept.id);
+          syncFragment(combined);
+
           // Step 1: Add transition from newStart to left.start
           addTransition(newStart, eps, left.start);
-          let allStates = new Set(combined.keys());
-          let allEdges = buildEdgeList(combined);
+          addCumulativeEdge(newStart.id, left.start, eps);
           steps.push({
             stepIndex,
             operation: `${operationName}: Adding ε-transition from new start to left branch`,
             explanation: `Union (step 1/4): creating new start state ${newStart.id} and adding an ε-transition to the left branch's start state ${left.start}. This allows the automaton to non-deterministically choose the left alternative of L₁+L₂.`,
-            visibleStates: allStates,
-            visibleEdges: allEdges,
+            visibleStates: new Set(cumulativeStates),
+            visibleEdges: [...cumulativeEdges],
             highlightedStates: new Set([newStart.id, left.start]),
             highlightedEdges: [{ source: newStart.id, target: left.start, symbol: eps }],
           });
@@ -597,14 +613,13 @@ export function regexToNFAStepwise(postfix: string): NFAConstructionStep[] {
 
           // Step 2: Add transition from newStart to right.start
           addTransition(newStart, eps, right.start);
-          allStates = new Set(combined.keys());
-          allEdges = buildEdgeList(combined);
+          addCumulativeEdge(newStart.id, right.start, eps);
           steps.push({
             stepIndex,
             operation: `${operationName}: Adding ε-transition from new start to right branch`,
             explanation: `Union (step 2/4): adding an ε-transition from ${newStart.id} to the right branch's start state ${right.start}. Now the automaton can non-deterministically choose either branch.`,
-            visibleStates: allStates,
-            visibleEdges: allEdges,
+            visibleStates: new Set(cumulativeStates),
+            visibleEdges: [...cumulativeEdges],
             highlightedStates: new Set([newStart.id, right.start]),
             highlightedEdges: [{ source: newStart.id, target: right.start, symbol: eps }],
           });
@@ -614,14 +629,13 @@ export function regexToNFAStepwise(postfix: string): NFAConstructionStep[] {
           const la = left.states.get(left.accept)!;
           addTransition(la, eps, newAccept.id);
           la.isAccept = false;
-          allStates = new Set(combined.keys());
-          allEdges = buildEdgeList(combined);
+          addCumulativeEdge(left.accept, newAccept.id, eps);
           steps.push({
             stepIndex,
             operation: `${operationName}: Adding ε-transition from left accept to new accept`,
             explanation: `Union (step 3/4): merging the left branch's accept state ${left.accept} into the new common accept state ${newAccept.id} via an ε-transition.`,
-            visibleStates: allStates,
-            visibleEdges: allEdges,
+            visibleStates: new Set(cumulativeStates),
+            visibleEdges: [...cumulativeEdges],
             highlightedStates: new Set([left.accept, newAccept.id]),
             highlightedEdges: [{ source: left.accept, target: newAccept.id, symbol: eps }],
           });
@@ -631,14 +645,13 @@ export function regexToNFAStepwise(postfix: string): NFAConstructionStep[] {
           const ra = right.states.get(right.accept)!;
           addTransition(ra, eps, newAccept.id);
           ra.isAccept = false;
-          allStates = new Set(combined.keys());
-          allEdges = buildEdgeList(combined);
+          addCumulativeEdge(right.accept, newAccept.id, eps);
           steps.push({
             stepIndex,
             operation: `${operationName}: Adding ε-transition from right accept to new accept`,
             explanation: `Union (step 4/4): merging the right branch's accept state ${right.accept} into the common accept state ${newAccept.id}. The union construction for L₁+L₂ is now complete.`,
-            visibleStates: allStates,
-            visibleEdges: allEdges,
+            visibleStates: new Set(cumulativeStates),
+            visibleEdges: [...cumulativeEdges],
             highlightedStates: new Set([right.accept, newAccept.id]),
             highlightedEdges: [{ source: right.accept, target: newAccept.id, symbol: eps }],
           });
@@ -659,16 +672,20 @@ export function regexToNFAStepwise(postfix: string): NFAConstructionStep[] {
           frag.states.set(newStart.id, newStart);
           frag.states.set(newAccept.id, newAccept);
 
+          // Add all fragment states to cumulatives (new start/accept included)
+          cumulativeStates.add(newStart.id);
+          cumulativeStates.add(newAccept.id);
+          syncFragment(frag.states);
+
           // Step 1: Add transition from newStart to frag.start
           addTransition(newStart, eps, frag.start);
-          let allStates = new Set(frag.states.keys());
-          let allEdges = buildEdgeList(frag.states);
+          addCumulativeEdge(newStart.id, frag.start, eps);
           steps.push({
             stepIndex,
             operation: `${operationName}: Adding ε-transition from new start to fragment start`,
             explanation: `Kleene Star (step 1/4): creating new start state ${newStart.id} and connecting it to the fragment's start ${frag.start} via ε. This begins the L* construction, allowing one or more iterations.`,
-            visibleStates: allStates,
-            visibleEdges: allEdges,
+            visibleStates: new Set(cumulativeStates),
+            visibleEdges: [...cumulativeEdges],
             highlightedStates: new Set([newStart.id, frag.start]),
             highlightedEdges: [{ source: newStart.id, target: frag.start, symbol: eps }],
           });
@@ -676,14 +693,13 @@ export function regexToNFAStepwise(postfix: string): NFAConstructionStep[] {
 
           // Step 2: Add transition from newStart to newAccept (bypass loop)
           addTransition(newStart, eps, newAccept.id);
-          allStates = new Set(frag.states.keys());
-          allEdges = buildEdgeList(frag.states);
+          addCumulativeEdge(newStart.id, newAccept.id, eps);
           steps.push({
             stepIndex,
             operation: `${operationName}: Adding ε-transition from new start to new accept (bypass)`,
             explanation: `Kleene Star (step 2/4): adding a bypass ε-transition from ${newStart.id} directly to the new accept state ${newAccept.id}. This allows accepting zero occurrences (the ε case of L*).`,
-            visibleStates: allStates,
-            visibleEdges: allEdges,
+            visibleStates: new Set(cumulativeStates),
+            visibleEdges: [...cumulativeEdges],
             highlightedStates: new Set([newStart.id, newAccept.id]),
             highlightedEdges: [{ source: newStart.id, target: newAccept.id, symbol: eps }],
           });
@@ -692,14 +708,13 @@ export function regexToNFAStepwise(postfix: string): NFAConstructionStep[] {
           // Step 3: Add transition from frag.accept to frag.start (loop back)
           const fragAccept = frag.states.get(frag.accept)!;
           addTransition(fragAccept, eps, frag.start);
-          allStates = new Set(frag.states.keys());
-          allEdges = buildEdgeList(frag.states);
+          addCumulativeEdge(frag.accept, frag.start, eps);
           steps.push({
             stepIndex,
             operation: `${operationName}: Adding ε-transition from fragment accept to fragment start (loop)`,
             explanation: `Kleene Star (step 3/4): adding a loop-back ε-transition from the fragment's accept state ${frag.accept} to its start ${frag.start}. This enables repeating the pattern multiple times.`,
-            visibleStates: allStates,
-            visibleEdges: allEdges,
+            visibleStates: new Set(cumulativeStates),
+            visibleEdges: [...cumulativeEdges],
             highlightedStates: new Set([frag.accept, frag.start]),
             highlightedEdges: [{ source: frag.accept, target: frag.start, symbol: eps }],
           });
@@ -708,14 +723,13 @@ export function regexToNFAStepwise(postfix: string): NFAConstructionStep[] {
           // Step 4: Add transition from frag.accept to newAccept
           addTransition(fragAccept, eps, newAccept.id);
           fragAccept.isAccept = false;
-          allStates = new Set(frag.states.keys());
-          allEdges = buildEdgeList(frag.states);
+          addCumulativeEdge(frag.accept, newAccept.id, eps);
           steps.push({
             stepIndex,
             operation: `${operationName}: Adding ε-transition from fragment accept to new accept`,
             explanation: `Kleene Star (step 4/4): connecting the fragment's accept ${frag.accept} to the new accept state ${newAccept.id}. The Kleene Star construction for L* is now complete — supports zero or more repetitions.`,
-            visibleStates: allStates,
-            visibleEdges: allEdges,
+            visibleStates: new Set(cumulativeStates),
+            visibleEdges: [...cumulativeEdges],
             highlightedStates: new Set([frag.accept, newAccept.id]),
             highlightedEdges: [{ source: frag.accept, target: newAccept.id, symbol: eps }],
           });
@@ -737,13 +751,18 @@ export function regexToNFAStepwise(postfix: string): NFAConstructionStep[] {
           m.set(s.id, s);
           m.set(a.id, a);
 
-          // Capture this step showing the literal transition
+          // Add new fragment states/edges to cumulatives
+          cumulativeStates.add(s.id);
+          cumulativeStates.add(a.id);
+          addCumulativeEdge(s.id, a.id, token);
+
+          // Capture this step showing the literal transition (cumulative)
           steps.push({
             stepIndex,
             operation: `Literal '${token}': Adding transition on '${token}'`,
             explanation: `Creating a 2-state NFA fragment for literal '${token}': state ${s.id} transitions to accept state ${a.id} on input '${token}'. This is the base case of Thompson's Construction.`,
-            visibleStates: new Set([s.id, a.id]),
-            visibleEdges: [{ source: s.id, target: a.id, symbol: token }],
+            visibleStates: new Set(cumulativeStates),
+            visibleEdges: [...cumulativeEdges],
             highlightedStates: new Set([s.id, a.id]),
             highlightedEdges: [{ source: s.id, target: a.id, symbol: token }],
           });
@@ -841,7 +860,7 @@ export function nfaToDFAStepwise(nfa: Automaton): DFAConstructionStep[] {
   const { states: nfaStates, startState, acceptStates, alphabet } = nfa;
   const steps: DFAConstructionStep[] = [];
 
-  // Initial DFA state is simply the start state of the standard NFA
+  // Initial DFA state is the start state from the Standard NFA's transition table
   const initSet = [startState];
   const initKey = initSet.join(',');
 
@@ -852,15 +871,16 @@ export function nfaToDFAStepwise(nfa: Automaton): DFAConstructionStep[] {
 
   const isAccepting = (nfaSet: string[]) => nfaSet.some(s => acceptStates.includes(s));
 
-  // Step 1: Initial DFA state creation
+  // Step 0: Initial DFA state creation — reading NFA start state
   steps.push({
     stepIndex: 0,
     operation: `Initial DFA state D0 = {${startState}}`,
-    explanation: `The initial DFA state D0 is the start state of the Standard NFA: {${startState}}.${isAccepting(initSet) ? ` This set contains an accept state, so D0 is an accepting DFA state.` : ` This is not an accept state.`}`,
+    explanation: `Reading NFA Table: the start state is ${startState}. The initial DFA state D0 = {${startState}}.${isAccepting(initSet) ? ` This set contains an accept state, so D0 is an accepting DFA state.` : ` This is not an accept state.`}`,
     visibleStates: new Set(['D0']),
     visibleEdges: [],
     highlightedStates: new Set(['D0']),
     nfaEquivalence: { ['D0']: initSet },
+    activeTransition: { state: startState, symbol: '' },
   });
 
   const worklist: string[][] = [initSet];
@@ -876,8 +896,15 @@ export function nfaToDFAStepwise(nfa: Automaton): DFAConstructionStep[] {
     const currentDfaId = keyToId[currentKey];
 
     for (const symbol of alphabet) {
+      // Reading NFA Table: for each state in currentSet, look up transitions[symbol]
       const moved = move(currentSet, symbol, nfaStates);
       const nextSet = [...new Set(moved)].sort();
+
+      // Build the per-state lookup explanation
+      const lookupDetails = currentSet.map(s => {
+        const targets = nfaStates[s]?.transitions[symbol] ?? [];
+        return `${s} on '${symbol}' → {${targets.length > 0 ? targets.join(', ') : '∅'}}`;
+      }).join('; ');
 
       if (nextSet.length === 0) {
         // No valid transition → Dead state
@@ -888,6 +915,20 @@ export function nfaToDFAStepwise(nfa: Automaton): DFAConstructionStep[] {
         if (!allVisibleEdges.some(e => `${e.source}→${e.target}:${e.symbol}` === deadEdgeKey)) {
           allVisibleEdges.push({ source: currentDfaId, target: 'DEAD', symbol });
         }
+
+        // Record a step for dead-state transitions too
+        steps.push({
+          stepIndex,
+          operation: `${currentDfaId} on '${symbol}' → DEAD`,
+          explanation: `Reading NFA Table: ${lookupDetails}. Union = ∅. No NFA states reachable, so ${currentDfaId} on '${symbol}' goes to the Dead state.`,
+          visibleStates: new Set(allVisibleStates),
+          visibleEdges: [...allVisibleEdges],
+          highlightedStates: new Set([currentDfaId, 'DEAD']),
+          highlightedEdges: [{ source: currentDfaId, target: 'DEAD', symbol }],
+          nfaEquivalence: { ...idToNfaSet },
+          activeTransition: { state: currentSet[0], symbol },
+        });
+        stepIndex++;
         continue;
       }
 
@@ -917,19 +958,21 @@ export function nfaToDFAStepwise(nfa: Automaton): DFAConstructionStep[] {
         });
       }
 
-      if (isNew) {
-        // Record step for new DFA state discovery
-        steps.push({
-          stepIndex,
-          operation: `Discover DFA state ${targetId}: move(${currentDfaId}, '${symbol}')`,
-          explanation: `Processing ${currentDfaId} = {${currentSet.join(', ')}} on symbol '${symbol}': move({${currentSet.join(', ')}}, '${symbol}') = {${nextSet.join(', ')}}. This is a new set of NFA states, so we create DFA state ${targetId}.${isAccepting(nextSet) ? ` This set contains an accept state, so ${targetId} is accepting.` : ''}`,
-          visibleStates: new Set(allVisibleStates),
-          visibleEdges: [...allVisibleEdges],
-          highlightedStates: new Set([currentDfaId, targetId]),
-          nfaEquivalence: { ...idToNfaSet },
-        });
-        stepIndex++;
-      }
+      // Record step for every transition — new state discovery OR existing state
+      steps.push({
+        stepIndex,
+        operation: isNew
+          ? `Discover ${targetId}: move(${currentDfaId}, '${symbol}')`
+          : `${currentDfaId} on '${symbol}' → ${targetId}`,
+        explanation: `Reading NFA Table: ${lookupDetails}. Union = {${nextSet.join(', ')}}. ${isNew ? `This is a new set of NFA states → create DFA state ${targetId}.` : `Already known as DFA state ${targetId}.`}${isNew && isAccepting(nextSet) ? ` Contains accept state → ${targetId} is accepting.` : ''}`,
+        visibleStates: new Set(allVisibleStates),
+        visibleEdges: [...allVisibleEdges],
+        highlightedStates: new Set([currentDfaId, targetId]),
+        highlightedEdges: [{ source: currentDfaId, target: targetId, symbol }],
+        nfaEquivalence: { ...idToNfaSet },
+        activeTransition: { state: currentSet[0], symbol },
+      });
+      stepIndex++;
     }
   }
 
@@ -1196,6 +1239,9 @@ export interface MinDFAConstructionStep {
   highlightedStates?: Set<string>;
   highlightedEdges?: Array<{ source: string; target: string; symbol: string }>;
   nfaEquivalence?: Record<string, string[]>; // Maps Min-DFA state to DFA states
+  activeTransition?: { state: string; symbol: string }; // Which DFA table cell is being read
+  /** true when this step shows the original DFA (partition phase), false for min-DFA states */
+  showOriginalDFA?: boolean;
 }
 
 /**
@@ -1409,10 +1455,11 @@ export function minimizeDFAStepwise(dfa: DFA): MinDFAConstructionStep[] {
   steps.push({
     stepIndex,
     operation: 'Initial partition: accepting vs non-accepting',
-    explanation: `Separating DFA states into two groups based on acceptance. Accepting states: {${accepting.join(', ') || '∅'}}. Non-accepting states: {${nonAccepting.join(', ') || '∅'}}. Starting partition: ${formatPartitions(partitions)}.`,
+    explanation: `Reading DFA Table: separating states by acceptance. Accepting: {${accepting.join(', ') || '∅'}}. Non-accepting: {${nonAccepting.join(', ') || '∅'}}. Initial partition: ${formatPartitions(partitions)}.`,
     visibleStates: new Set(origDfaStates),
     visibleEdges: [...origDfaEdges],
     highlightedStates: new Set(accepting),
+    showOriginalDFA: true,
   });
   stepIndex++;
 
@@ -1457,19 +1504,21 @@ export function minimizeDFAStepwise(dfa: DFA): MinDFAConstructionStep[] {
         const sigDetails = group.map(s =>
           `${s}: (${alphabet.map(sym => {
             const targets = states[s]?.transitions[sym];
-            return targets?.[0] ? `${sym}→${targets[0]}∈P${getPartitionIndex(targets[0])}` : `${sym}→∅`;
-          }).join(', ')})`
-        ).join('; ');
+            return targets?.[0] ? `Reading DFA Table: ${s} on '${sym}' → ${targets[0]} ∈ P${getPartitionIndex(targets[0])}` : `${s} on '${sym}' → ∅`;
+          }).join('; ')})`
+        ).join(' | ');
 
         const splitResult = Array.from(subgroups.values()).map(sg => `{${sg.join(', ')}}`).join(' and ');
 
         steps.push({
           stepIndex,
           operation: `Iteration ${iteration}: splitting {${group.join(', ')}}`,
-          explanation: `Refining partition {${group.join(', ')}} by checking transitions: ${sigDetails}. States transition to different partitions, so we split into ${splitResult}.`,
+          explanation: `Refining partition {${group.join(', ')}} by checking DFA transitions: ${sigDetails}. States go to different partitions → split into ${splitResult}.`,
           visibleStates: new Set(origDfaStates),
           visibleEdges: [...origDfaEdges],
           highlightedStates: new Set(group),
+          showOriginalDFA: true,
+          activeTransition: { state: group[0], symbol: alphabet[0] },
         });
         stepIndex++;
       }
@@ -1504,10 +1553,11 @@ export function minimizeDFAStepwise(dfa: DFA): MinDFAConstructionStep[] {
   steps.push({
     stepIndex,
     operation: 'Final partitions — building Minimized DFA',
-    explanation: `No further splits possible. Final partition has ${partitions.length} groups: ${finalPartStr}. Each group becomes a single state in the Minimized DFA.`,
+    explanation: `No further splits possible. Final partition: ${finalPartStr}. Each group collapses into a single Min-DFA state.`,
     visibleStates: new Set(origDfaStates),
     visibleEdges: [...origDfaEdges],
     highlightedStates: new Set(reachableIds),
+    showOriginalDFA: true,
   });
   stepIndex++;
 
@@ -1524,7 +1574,7 @@ export function minimizeDFAStepwise(dfa: DFA): MinDFAConstructionStep[] {
     allVisibleStates.add(name);
     equivalenceMap[name] = partitions[i];
 
-    // Add transitions
+    // Add transitions — reading from DFA table via representative
     for (const symbol of alphabet) {
       const targets = states[representative]?.transitions[symbol];
       if (targets && targets.length > 0) {
@@ -1548,6 +1598,7 @@ export function minimizeDFAStepwise(dfa: DFA): MinDFAConstructionStep[] {
       visibleEdges: [...allVisibleEdges],
       highlightedStates: new Set([name]),
       nfaEquivalence: { ...equivalenceMap },
+      showOriginalDFA: false,
     });
     stepIndex++;
   }
